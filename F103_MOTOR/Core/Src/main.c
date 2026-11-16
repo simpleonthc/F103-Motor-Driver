@@ -27,6 +27,9 @@ typedef enum main_states {
 	MAIN_INITIALIZATION,
 	MAIN_ERROR
 } Program_State;
+/*
+ * ENCODER STRUCT
+ * */
 typedef struct {
 	TIM_HandleTypeDef *TIM_CH;
 	float pulses_per_rev;
@@ -35,12 +38,23 @@ typedef struct {
     bool initialized;
 } EncoderState;
 
+/*
+ * PID CONTROLLER STRUCT
+ * */
 typedef struct{
 	float error;
 	float prev_error;
 
+	bool PF;
+	float alphaf;
+	float betaf;
+	float PF_setpoint;
+	float prev_PF_setpoint;
+	int16_t prev_setpoint;
+
 	bool LPF;
 	float alpha;
+	float LPF_error;
 
 	float Kp;
 	float Ki;
@@ -58,7 +72,7 @@ typedef struct{
 /* USER CODE BEGIN PD */
 #define encoder_pulses 44.0f // Quadrature mode
 #define gear_box_ratio 9.677419f
-#define velocity_dt    16.0f //unit: ms
+#define velocity_dt    20.0f //unit: ms
 
 #define tuned_Kp 0.01
 #define tuned_Ki 0.0
@@ -123,36 +137,60 @@ EncoderState ENC_right = {.TIM_CH = &htim3,
 
 // PID VARIABLES
 PID_Controller PID_left = {
-		.Kp = 0.06,
-		.Ki = 0.06,
+		.LPF = true,       // Low pass filter
+		.alpha = 0.97,
+
+		.PF = true,        // Pre-filter
+		.alphaf = 0.98,
+		.betaf = 0.05,
+
+		.Kp = 0.0098,        // Gains
+		.Ki = 0.0638,
 		.Kd = 0.0,
 		.dt = velocity_dt/1000.0f,
+
+		// Initialized to 0
 		.integral = 0,
 		.integral_lim = 100.0,
+
 		.prev_error = 0,
-		.LPF = true,
-		.alpha = 0.98};
+		.prev_setpoint = 0,
+		.PF_setpoint = 0,
+		.prev_PF_setpoint = 0
+};
 PID_Controller PID_right = {
-		.Kp = 0.01,
-		.Ki = 0.0,
+		.LPF = true,       // Low pass filter
+		.alpha = 0.97,
+
+		.PF = true,        // Pre-filter
+		.alphaf = 0.98,
+		.betaf = 0.05,
+
+		.Kp = 0.0098,        // Gains
+		.Ki = 0.0638,
 		.Kd = 0.0,
 		.dt = velocity_dt/1000.0f,
+
+		// Initialized to 0
 		.integral = 0,
 		.integral_lim = 100.0,
+
 		.prev_error = 0,
-		.LPF = true,
-		.alpha = 0.98};
+		.prev_setpoint = 0,
+		.PF_setpoint = 0,
+		.prev_PF_setpoint = 0
+};
 // COMMUNICATION LINK VARIABLES
 ML_UARTInterface ML_Interface = {.huart = &huart2};
 ML_Driver DRV_Properties;
 
-float pid_out_left;
-int16_t ramped_left;
 int16_t velocity_tempSet_left = 0;
+int16_t velocity_tempSet_right = 0;
 // OTHERS
 float dutyCycle = 0.5f;
 float dutyCycle_prev = 0.0f;
 
+// Battery monitor
 float VBAT_divider = 188.1f / 4096.0f;// Conversion ratio, w/10x real voltage
 uint8_t VBAT = 0;
 
@@ -183,7 +221,6 @@ uint8_t getVBAT() {
 	if (HAL_ADC_PollForConversion(&hadc1, 10) == HAL_OK) {
 	    value_adc = HAL_ADC_GetValue(&hadc1);
 	}
-
 	return (uint8_t)(value_adc * VBAT_divider);
 }
 /*
@@ -191,66 +228,57 @@ uint8_t getVBAT() {
  * */
 void controller_PID(PID_Controller *pid, int16_t setPoint_velocity,
 						int16_t current_velocity) {
-	pid->error = setPoint_velocity - current_velocity;
-	// Low-pass pre-filter
+	// Pre-filter
+	if (pid->PF) {
+		float PI0 = -pid->Kp + (pid->Ki * pid->dt) / 2;
+		float PI1 =  pid->Kp + (pid->Ki * pid->dt) / 2;
+		pid->alphaf = PI0 / PI1;
+		pid->betaf = (pid->Ki * pid->dt ) / (2 * PI1);
+		pid->PF_setpoint = -pid->alphaf * pid->prev_PF_setpoint
+				+ pid->betaf *(setPoint_velocity + pid->prev_setpoint);
+
+		pid->prev_setpoint = setPoint_velocity;
+		pid->prev_PF_setpoint = pid->PF_setpoint;
+	}
+	else {
+		pid->PF_setpoint = setPoint_velocity;
+		pid->prev_PF_setpoint = pid->PF_setpoint;
+	}
+
+	// Error calculation
+	pid->error = pid->PF_setpoint - current_velocity;
+
+	// Low-pass filter
 	if (pid->LPF) {
-		pid->error = pid->prev_error * pid->alpha + pid->error * (1- pid->alpha);
+		pid->LPF_error = pid->prev_error * pid->alpha + pid->error * (1- pid->alpha);
+	}
+	else {
+		pid->LPF_error = pid->error;
 	}
 	// PID
 	if (pid->output < 1.0 && pid->output > -1.0) { //Only accumulate if output is not saturated
-		pid->integral += pid->error * pid->dt;
+		pid->integral += pid->LPF_error * pid->dt;
 	}
 	if (pid->integral > pid->integral_lim)
 	    pid->integral = pid->integral_lim;
 
 	if (pid->integral < -pid->integral_lim)
 	    pid->integral = -pid->integral_lim;
-	pid->output = pid->Kp * pid->error +
+	pid->output = pid->Kp * pid->LPF_error +
 			pid->Ki * pid->integral +
-			pid->Kd * (pid->error - pid->prev_error) / pid->dt;
+			pid->Kd * (pid->LPF_error - pid->prev_error) / pid->dt;
 
-	pid->prev_error = pid->error;
+	pid->prev_error = pid->LPF_error;
 }
 /*
  * Function to calculate velocity from encoder readings, used for both motors
  * */
-int16_t getVelocity(EncoderState *self, float dt_ms) {
-	if (!self->initialized) {
-		//Init
-		self->prev_count = 0;
-		self->initialized = true;
-	}
-
-	self->count = __HAL_TIM_GET_COUNTER(self->TIM_CH);
-	//delta_pulse variable for overflow handling
-	int16_t delta_pulse = (int16_t)(self->count - self->prev_count);
-	int16_t retVelocity = (60000.0 * delta_pulse) /
-							(self->pulses_per_rev * dt_ms);
-	self->prev_count = self->count;
-	return retVelocity;
-}
-
+int16_t getVelocity(EncoderState *self, float dt_ms);
 /*
  * Velocity ramping.
  * */
 void velocityRamp(int16_t *current_setpoint, DRV8848 *MTR,
-		int16_t target, uint16_t rate, float dt_ms) {
-
-	if (DRV8848_IsEnabled(MTR) != DRV8848_OK) {
-		return;
-	}
-
-	int16_t step = (int16_t)(rate * dt_ms / 1000.0f);
-	if ((*current_setpoint + step) < target) {
-		*current_setpoint += step;
-	}
-	else if ((*current_setpoint - step) > target) {
-		*current_setpoint -= step;
-	}
-	else {
-		*current_setpoint = target;
-	}
-}
+		int16_t target, uint16_t rate, float dt_ms);
 
 
 /* USER CODE END PFP */
@@ -301,9 +329,10 @@ int main(void)
   dbg_printf("Firmware by lmaoPkk\r\n");
   dbg_printf("\"hehe\" dual H-bridge driver initializing...\r\n");
   DRV8848_Init(&MTR_left);
-
+  DRV8848_Init(&MTR_right);
   HAL_Delay(100);
   DRV8848_Enable(&MTR_left);
+  DRV8848_Enable(&MTR_right);
   HAL_Delay(10);
   //DRV8848_setDrive(&MTR_left, dutyCycle, DRV8848_FWD);
 
@@ -324,13 +353,14 @@ int main(void)
   DRV_Properties.setPoints.ML_Left_Velocity = 500;
   DRV_Properties.setPoints.ML_Right_Velocity = 500;
 
-  DRV_Properties.setPoints.ML_Left_Acceleration = 150;
-  DRV_Properties.setPoints.ML_Right_Acceleration = 150;
+  DRV_Properties.setPoints.ML_Left_Acceleration = 500;
+  DRV_Properties.setPoints.ML_Right_Acceleration = 500;
 
   DRV_Properties.setPoints.ML_Left_DriveMode = DRV8848_BRAKE;
   DRV_Properties.setPoints.ML_Right_DriveMode = DRV8848_BRAKE;
 
   DRV8848_setDriveMode(&MTR_left, DRV8848_BRAKE);
+  DRV8848_setDriveMode(&MTR_right, DRV8848_BRAKE);
 
   /* USER CODE END 2 */
 
@@ -343,14 +373,17 @@ int main(void)
 	  if (DRV8848_IsFaultActive(&MTR_left) == DRV8848_FAULT) {
 		  MTR_left_status = DRV8848_FAULT;
 	  }
-
-//	  if (dutyCycle != dutyCycle_prev) {
-//		  DRV8848_setDrive(&MTR_left, dutyCycle, DRV8848_FWD);
-//		  dutyCycle_prev = dutyCycle;
-//	  }
-
-
+	  if (DRV8848_IsFaultActive(&MTR_right) == DRV8848_FAULT) {
+	  		  MTR_right_status = DRV8848_FAULT;
+	  	  }
 	  // Non-critikal task
+
+	  DRV_Properties.setPoints.ML_Left_Velocity = 250;
+	  DRV_Properties.setPoints.ML_Right_Velocity = -250;
+	  HAL_Delay(4000);
+	  DRV_Properties.setPoints.ML_Left_Velocity = -250;
+	  DRV_Properties.setPoints.ML_Right_Velocity = 250;
+	  HAL_Delay(4000);
 	  DRV_Properties.telemetry.VBAT = getVBAT();
 
 	  // Send telemetry
@@ -788,20 +821,20 @@ static void MX_GPIO_Init(void)
   __HAL_RCC_GPIOB_CLK_ENABLE();
 
   /*Configure GPIO pin Output Level */
-  HAL_GPIO_WritePin(HB_GPIO_Port, HB_Pin, GPIO_PIN_RESET);
+  HAL_GPIO_WritePin(GPIOC, HB_Pin|EN2_Pin, GPIO_PIN_RESET);
 
   /*Configure GPIO pin Output Level */
   HAL_GPIO_WritePin(GPIOB, EN1_Pin|ACT1_Pin|ACT2_Pin, GPIO_PIN_RESET);
 
-  /*Configure GPIO pin : HB_Pin */
-  GPIO_InitStruct.Pin = HB_Pin;
+  /*Configure GPIO pins : HB_Pin EN2_Pin */
+  GPIO_InitStruct.Pin = HB_Pin|EN2_Pin;
   GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
-  HAL_GPIO_Init(HB_GPIO_Port, &GPIO_InitStruct);
+  HAL_GPIO_Init(GPIOC, &GPIO_InitStruct);
 
-  /*Configure GPIO pins : USER_Pin FAULT2_Pin EN2_Pin */
-  GPIO_InitStruct.Pin = USER_Pin|FAULT2_Pin|EN2_Pin;
+  /*Configure GPIO pins : USER_Pin FAULT2_Pin */
+  GPIO_InitStruct.Pin = USER_Pin|FAULT2_Pin;
   GPIO_InitStruct.Mode = GPIO_MODE_INPUT;
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   HAL_GPIO_Init(GPIOC, &GPIO_InitStruct);
@@ -855,6 +888,39 @@ void HAL_UART_TxCpltCallback(UART_HandleTypeDef *huart) {
 		HAL_GPIO_TogglePin(ACT1_GPIO_Port, ACT1_Pin);
 	}
 }
+/*
+ * Function to calculate velocity from encoder readings, used for both motors
+ * */
+int16_t getVelocity(EncoderState *self, float dt_ms) {
+	if (!self->initialized) {
+		//Init
+		self->prev_count = 0;
+		self->initialized = true;
+	}
+
+	self->count = __HAL_TIM_GET_COUNTER(self->TIM_CH);
+	//delta_pulse variable for overflow handling
+	int16_t delta_pulse = (int16_t)(self->count - self->prev_count);
+	int16_t retVelocity = (60000.0 * delta_pulse) /
+							(self->pulses_per_rev * dt_ms);
+	self->prev_count = self->count;
+	return retVelocity;
+}
+
+/*
+ * Velocity ramping.
+ * */
+void velocityRamp(int16_t *current_setpoint, DRV8848 *MTR,
+		int16_t target, uint16_t rate, float dt_ms) {
+	if (DRV8848_IsEnabled(MTR) != DRV8848_OK) {
+		return;
+	}
+	int16_t step = (int16_t)(rate * dt_ms / 1000.0f);
+	if ((*current_setpoint + step) < target)          { *current_setpoint += step; }
+	else if ((*current_setpoint - step) > target)     { *current_setpoint -= step; }
+	else                                              { *current_setpoint = target; }
+}
+
 void HAL_TIM_PeriodElapsedCallback (TIM_HandleTypeDef *TIM) {
 	if (TIM->Instance == TIM4) {
 		DRV_Properties.telemetry.ML_Left_Velocity = getVelocity(&ENC_left, velocity_dt);
@@ -865,9 +931,15 @@ void HAL_TIM_PeriodElapsedCallback (TIM_HandleTypeDef *TIM) {
 					 DRV_Properties.setPoints.ML_Left_Velocity,
 					 DRV_Properties.setPoints.ML_Left_Acceleration,
 					 velocity_dt);
+		velocityRamp(&velocity_tempSet_right, &MTR_right,
+							 DRV_Properties.setPoints.ML_Right_Velocity,
+							 DRV_Properties.setPoints.ML_Right_Acceleration,
+							 velocity_dt);
 
 		controller_PID(&PID_left, velocity_tempSet_left,
 							DRV_Properties.telemetry.ML_Left_Velocity);
+		controller_PID(&PID_right, velocity_tempSet_right,
+							DRV_Properties.telemetry.ML_Right_Velocity);
 
 		if (PID_left.output > 1.0f) {
 			PID_left.output = 1.0;
@@ -876,11 +948,24 @@ void HAL_TIM_PeriodElapsedCallback (TIM_HandleTypeDef *TIM) {
 			PID_left.output = -1.0;
 		}
 
+		if (PID_right.output > 1.0f) {
+			PID_right.output = 1.0;
+		}
+		else if (PID_right.output < -1.0f) {
+			PID_right.output = -1.0;
+		}
+
 		if (PID_left.output > 0) {
 			DRV8848_setDrive(&MTR_left, PID_left.output, DRV8848_FWD);
 		}
 		else {
 			DRV8848_setDrive(&MTR_left, PID_left.output * -1.0, DRV8848_REV);
+		}
+		if (PID_right.output > 0) {
+			DRV8848_setDrive(&MTR_right, PID_right.output, DRV8848_FWD);
+		}
+		else {
+			DRV8848_setDrive(&MTR_right, PID_right.output * -1.0, DRV8848_REV);
 		}
 		// End of motion generation
 
