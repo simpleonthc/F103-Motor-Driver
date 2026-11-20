@@ -64,10 +64,10 @@ void Error_Handler(void);
 #define ENC12_GPIO_Port GPIOA
 #define ENC11_Pin GPIO_PIN_1
 #define ENC11_GPIO_Port GPIOA
-#define ENC2_1_Pin GPIO_PIN_6
-#define ENC2_1_GPIO_Port GPIOA
-#define ENC2_2_Pin GPIO_PIN_7
-#define ENC2_2_GPIO_Port GPIOA
+#define ENC21_Pin GPIO_PIN_6
+#define ENC21_GPIO_Port GPIOA
+#define ENC22_Pin GPIO_PIN_7
+#define ENC22_GPIO_Port GPIOA
 #define USER_Pin GPIO_PIN_5
 #define USER_GPIO_Port GPIOC
 #define VBAT_Pin GPIO_PIN_1

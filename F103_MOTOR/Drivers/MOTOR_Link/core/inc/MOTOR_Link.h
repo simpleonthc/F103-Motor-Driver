@@ -15,11 +15,15 @@
 #include "motor_link_uart.h"
 #include "cobs.h"
 
-ML_Status ML_decodeTelemetry(ML_Master *self);
+void ML_MainHandlePacket(ML_Main *main, uint8_t *packet);
+ML_Status ML_MainDecodeTelemetry(ML_Main *self, uint8_t *buffer, size_t length);
 ML_Status ML_sendTelemetry(ML_Driver *self);
 
-ML_Status ML_setVelocity(ML_Master *self, int16_t leftVelocity, int16_t rightVelocity);
-ML_Status ML_receiveVelocity(ML_Driver *self, int16_t *leftVelocity, int16_t *rightvelocity);
+void ML_DriverHandlePacket(ML_Driver *driver, const uint8_t *packet);
+ML_Status ML_DriversendTelemetry(ML_Driver *driver);
+
+size_t ML_ProcessRx(ML_ProcessRX *rx, uint8_t byte);
+
 /*
  * @brief:
  * @Param:

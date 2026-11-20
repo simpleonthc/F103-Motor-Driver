@@ -38,6 +38,7 @@ typedef struct {
     bool initialized;
 } EncoderState;
 
+uint8_t isSent = 1;
 /*
  * PID CONTROLLER STRUCT
  * */
@@ -99,6 +100,7 @@ TIM_HandleTypeDef htim4;
 UART_HandleTypeDef huart2;
 UART_HandleTypeDef huart3;
 DMA_HandleTypeDef hdma_usart2_tx;
+DMA_HandleTypeDef hdma_usart3_tx;
 
 /* USER CODE BEGIN PV */
 // GLOBAL PROGRAM STATE
@@ -181,14 +183,15 @@ PID_Controller PID_right = {
 		.prev_PF_setpoint = 0
 };
 // COMMUNICATION LINK VARIABLES
-ML_UARTInterface ML_Interface = {.huart = &huart2};
-ML_Driver DRV_Properties;
+ML_UARTInterface ML_DriverUART = {.huart = &huart2, .tx_flag = 1};
+ML_Driver ML_DriverInstance;
 
 int16_t velocity_tempSet_left = 0;
 int16_t velocity_tempSet_right = 0;
 // OTHERS
 float dutyCycle = 0.5f;
 float dutyCycle_prev = 0.0f;
+uint32_t tempTick = 0;
 
 // Battery monitor
 float VBAT_divider = 188.1f / 4096.0f;// Conversion ratio, w/10x real voltage
@@ -340,27 +343,32 @@ int main(void)
   HAL_TIM_Encoder_Start(ENC_left.TIM_CH, TIM_CHANNEL_ALL);
   HAL_TIM_Encoder_Start(ENC_right.TIM_CH, TIM_CHANNEL_ALL);
 
-  // Calculate ARR from sample time. Ts < 65.535 ms
-  htim4.Init.Period = (uint32_t)(1000.0f * velocity_dt) - 1;
-  if (HAL_TIM_Base_Init(&htim4) != HAL_OK) {Error_Handler();}
-
-  // Start TIM4 for control loop timing
-  HAL_TIM_Base_Start_IT(&htim4);
-
   // Start ADC for VBAT measurement
   HAL_ADCEx_Calibration_Start(&hadc1);
 
-  DRV_Properties.setPoints.ML_Left_Velocity = 500;
-  DRV_Properties.setPoints.ML_Right_Velocity = 500;
+  ML_DriverInstance.setPoints.ML_Left_Velocity = 500;
+  ML_DriverInstance.setPoints.ML_Right_Velocity = 500;
 
-  DRV_Properties.setPoints.ML_Left_Acceleration = 500;
-  DRV_Properties.setPoints.ML_Right_Acceleration = 500;
+  ML_DriverInstance.setPoints.ML_Left_Acceleration = 500;
+  ML_DriverInstance.setPoints.ML_Right_Acceleration = 500;
 
-  DRV_Properties.setPoints.ML_Left_DriveMode = DRV8848_BRAKE;
-  DRV_Properties.setPoints.ML_Right_DriveMode = DRV8848_BRAKE;
+  ML_DriverInstance.setPoints.ML_Left_DriveMode = DRV8848_BRAKE;
+  ML_DriverInstance.setPoints.ML_Right_DriveMode = DRV8848_BRAKE;
 
   DRV8848_setDriveMode(&MTR_left, DRV8848_BRAKE);
   DRV8848_setDriveMode(&MTR_right, DRV8848_BRAKE);
+
+  ML_DriverInstance.setPoints.ML_Left_Velocity = 0;
+  ML_DriverInstance.setPoints.ML_Right_Velocity = 0;
+  ML_DriverInstance.telemetry.FAULT = 10;
+  ML_DriverInstance.telemetry.STATUS = 100;
+
+  // Calculate ARR from sample time. Ts < 65.535 ms
+    htim4.Init.Period = (uint32_t)(1000.0f * velocity_dt) - 1;
+	if (HAL_TIM_Base_Init(&htim4) != HAL_OK) {Error_Handler();}
+
+	// Start TIM4 for control loop timing
+	HAL_TIM_Base_Start_IT(&htim4);
 
   /* USER CODE END 2 */
 
@@ -377,17 +385,8 @@ int main(void)
 	  		  MTR_right_status = DRV8848_FAULT;
 	  	  }
 	  // Non-critikal task
-
-	  DRV_Properties.setPoints.ML_Left_Velocity = 250;
-	  DRV_Properties.setPoints.ML_Right_Velocity = -250;
-	  HAL_Delay(4000);
-	  DRV_Properties.setPoints.ML_Left_Velocity = -250;
-	  DRV_Properties.setPoints.ML_Right_Velocity = 250;
-	  HAL_Delay(4000);
-	  DRV_Properties.telemetry.VBAT = getVBAT();
-
-	  // Send telemetry
-	  //ML_sendTelemetry(&DRV_Properties);
+	  ML_DriverInstance.telemetry.VBAT = getVBAT();
+	  ML_DriversendTelemetry(&ML_DriverInstance);
 
 	  HAL_Delay(10);
     /* USER CODE END WHILE */
@@ -694,9 +693,9 @@ static void MX_TIM4_Init(void)
 
   /* USER CODE END TIM4_Init 1 */
   htim4.Instance = TIM4;
-  htim4.Init.Prescaler = 71;
+  htim4.Init.Prescaler = 72-1;
   htim4.Init.CounterMode = TIM_COUNTERMODE_UP;
-  htim4.Init.Period = 19999;
+  htim4.Init.Period = 65535;
   htim4.Init.ClockDivision = TIM_CLOCKDIVISION_DIV1;
   htim4.Init.AutoReloadPreload = TIM_AUTORELOAD_PRELOAD_ENABLE;
   if (HAL_TIM_Base_Init(&htim4) != HAL_OK)
@@ -796,6 +795,9 @@ static void MX_DMA_Init(void)
   __HAL_RCC_DMA1_CLK_ENABLE();
 
   /* DMA interrupt init */
+  /* DMA1_Channel2_IRQn interrupt configuration */
+  HAL_NVIC_SetPriority(DMA1_Channel2_IRQn, 0, 0);
+  HAL_NVIC_EnableIRQ(DMA1_Channel2_IRQn);
   /* DMA1_Channel7_IRQn interrupt configuration */
   HAL_NVIC_SetPriority(DMA1_Channel7_IRQn, 0, 0);
   HAL_NVIC_EnableIRQ(DMA1_Channel7_IRQn);
@@ -884,8 +886,11 @@ void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin) {
 
 void HAL_UART_TxCpltCallback(UART_HandleTypeDef *huart) {
 	if (huart->Instance == USART2) {
-		ML_Interface.tx_flag = 1;
+		ML_DriverUART.tx_flag = 1;
 		HAL_GPIO_TogglePin(ACT1_GPIO_Port, ACT1_Pin);
+	}
+	if (huart->Instance == USART3) {
+		isSent = 1;
 	}
 }
 /*
@@ -923,23 +928,23 @@ void velocityRamp(int16_t *current_setpoint, DRV8848 *MTR,
 
 void HAL_TIM_PeriodElapsedCallback (TIM_HandleTypeDef *TIM) {
 	if (TIM->Instance == TIM4) {
-		DRV_Properties.telemetry.ML_Left_Velocity = getVelocity(&ENC_left, velocity_dt);
-		DRV_Properties.telemetry.ML_Right_Velocity = getVelocity(&ENC_right, velocity_dt);
+		ML_DriverInstance.telemetry.ML_Left_Velocity = getVelocity(&ENC_left, velocity_dt);
+		ML_DriverInstance.telemetry.ML_Right_Velocity = getVelocity(&ENC_right, velocity_dt);
 
 		// Beginning of motion generation
 		velocityRamp(&velocity_tempSet_left, &MTR_left,
-					 DRV_Properties.setPoints.ML_Left_Velocity,
-					 DRV_Properties.setPoints.ML_Left_Acceleration,
+					 ML_DriverInstance.setPoints.ML_Left_Velocity,
+					 ML_DriverInstance.setPoints.ML_Left_Acceleration,
 					 velocity_dt);
 		velocityRamp(&velocity_tempSet_right, &MTR_right,
-							 DRV_Properties.setPoints.ML_Right_Velocity,
-							 DRV_Properties.setPoints.ML_Right_Acceleration,
+							 ML_DriverInstance.setPoints.ML_Right_Velocity,
+							 ML_DriverInstance.setPoints.ML_Right_Acceleration,
 							 velocity_dt);
 
 		controller_PID(&PID_left, velocity_tempSet_left,
-							DRV_Properties.telemetry.ML_Left_Velocity);
+							ML_DriverInstance.telemetry.ML_Left_Velocity);
 		controller_PID(&PID_right, velocity_tempSet_right,
-							DRV_Properties.telemetry.ML_Right_Velocity);
+							ML_DriverInstance.telemetry.ML_Right_Velocity);
 
 		if (PID_left.output > 1.0f) {
 			PID_left.output = 1.0;
@@ -968,6 +973,19 @@ void HAL_TIM_PeriodElapsedCallback (TIM_HandleTypeDef *TIM) {
 			DRV8848_setDrive(&MTR_right, PID_right.output * -1.0, DRV8848_REV);
 		}
 		// End of motion generation
+		// Data logging
+		static char line[80];
+		int len = snprintf(line, sizeof(line),
+			  "%lu,%d,%d,%d\r\n",
+			  HAL_GetTick(),
+			  ML_DriverInstance.telemetry.ML_Left_Velocity,
+			  velocity_tempSet_left,
+			  (int16_t)(PID_left.output) * 100);
+
+		  if (isSent == 1) {
+			  isSent = 0;
+			  HAL_UART_Transmit_DMA(&huart3, (uint8_t*)line, len);
+		  }
 
 	}
 }

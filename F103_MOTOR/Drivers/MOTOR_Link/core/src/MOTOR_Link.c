@@ -5,68 +5,108 @@
  *      Author: pk
  */
 #include "MOTOR_Link.h"
+
 /**************************************************************
  ************ Functions for Main controller side **************
  **************************************************************/
-ML_Status ML_setVelocity(ML_Master *self, int16_t leftVelocity, int16_t rightVelocity) {
-//	const size_t sof_len = 2;
-//	const size_t frame_len = 5;
-//	uint8_t *send_buffer = self->uart.tx_buffer;
-//	tx_buffer[0] = SOF1;
-//	tx_buffer[1] = SOF2;
-//	tx_buffer[2] = ML_SET_VELOCITY;
-//	tx_buffer[3] = (uint8_t)(leftVelocity & 0xFF);
-//	tx_buffer[4] = (uint8_t)(leftVelocity >> 8); ;
-//	tx_buffer[5] = (uint8_t)(rightVelocity & 0xFF);
-//	tx_buffer[6] = (uint8_t)(rightVelocity >> 8);
+#define databuf_len 16
+#define databuf_overhead 2
+uint8_t databuf[databuf_len];
+uint8_t encodedbuf[databuf_len + databuf_overhead];
+#define DECODED_TELEMETRY_SIZE 8
 
-//	size_t out_size = encodeCOBS(inptr, inputlen, outptr, outlen, add_trailing_zero)
-
-//	ML_UARTWrite(self->uart.huart, &self->uart.tx_flag, self->uart.tx_buffer, frame_len + sof_len);
-	return ML_OK;
-}
-
-ML_Status ML_decodeTelemetry(ML_Master *self) {
-	size_t telemetry_buf_len = 7;
-	uint8_t telemetry_buf[telemetry_buf_len];
-	//ML_UARTRead(telemetry_buf, telemetry_buf_len);
-	size_t decoded_size = decodeCOBS_inplace(telemetry_buf, telemetry_buf_len);
-	if (decoded_size == 0) {
-		return ML_FAULT;
+void ML_MainHandlePacket(ML_Main *main, uint8_t *packet) {
+	switch(packet[0]) {
+	case (ML_ID_TELEMETRY):
+			ML_MainDecodeTelemetry(main, packet, DECODED_TELEMETRY_SIZE);
+			break;
+	default:
+		break;
 	}
-
-	self->telemetry.ML_Left_Velocity = (int16_t)((telemetry_buf[2] << 8) | telemetry_buf[1]);
-	self->telemetry.ML_Right_Velocity = (int16_t)((telemetry_buf[4] << 8) | telemetry_buf[3]);
-	self->telemetry.VBAT = telemetry_buf[5];
-	self->telemetry.FAULT = telemetry_buf[6];
-	self->telemetry.STATUS = telemetry_buf[7];
-	return ML_OK;
 }
+ML_Status ML_MainDecodeTelemetry(ML_Main *main,
+                             uint8_t *telemetryData,
+                             size_t length)
+{
+//    size_t decoded_size = decodeCOBS_inplace(telemetryData, length);
 
+    if (length != DECODED_TELEMETRY_SIZE)
+        return ML_ERROR;
 
+    main->telemetry.ML_Left_Velocity =
+        (int16_t)((uint16_t)telemetryData[1] |
+                 ((uint16_t)telemetryData[2] << 8));
+
+    main->telemetry.ML_Right_Velocity =
+        (int16_t)((uint16_t)telemetryData[3] |
+                 ((uint16_t)telemetryData[4] << 8));
+
+    main->telemetry.VBAT   = telemetryData[5];
+    main->telemetry.FAULT  = telemetryData[6];
+    main->telemetry.STATUS = telemetryData[7];
+
+    return ML_OK;
+}
 
 /**************************************************************
- ************ Functions for Motor controller side ***************
+ ************ Functions for Driver controller side ************
  **************************************************************/
+void ML_DriverHandlePacket(ML_Driver *driver,
+                           const uint8_t *packet)
+{
 
-ML_Status ML_sendTelemetry(ML_Driver *self) {
-	size_t databuf_len = 7;
-	uint8_t databuf[databuf_len];
-	uint8_t encodedbuf[databuf_len + 1];
-
-	databuf[0] = (uint8_t)(self->telemetry.ML_Left_Velocity & 0xFF);
-	databuf[1] = (uint8_t)(self->telemetry.ML_Left_Velocity >> 8); ;
-	databuf[2] = (uint8_t)(self->telemetry.ML_Right_Velocity & 0xFF);
-	databuf[3] = (uint8_t)(self->telemetry.ML_Right_Velocity >> 8);
-	databuf[4] = self->telemetry.VBAT;
-	databuf[5] = self->telemetry.FAULT;
-	databuf[6] = self->telemetry.STATUS;
-
-	size_t encodedSize = encodeCOBS(databuf,
-									databuf_len,
-									encodedbuf,
-									databuf_len + 1,
-									true);
-
-	return ML_UARTWrite(encodedbuf, encodedSize);
 }
+ML_Status ML_DriversendTelemetry(ML_Driver *driver) {
+	databuf[0] = ML_ID_TELEMETRY;
+	databuf[1] = (uint8_t)(driver->telemetry.ML_Left_Velocity & 0xFF);
+	databuf[2] = (uint8_t)(driver->telemetry.ML_Left_Velocity >> 8); ;
+	databuf[3] = (uint8_t)(driver->telemetry.ML_Right_Velocity & 0xFF);
+	databuf[4] = (uint8_t)(driver->telemetry.ML_Right_Velocity >> 8);
+	databuf[5] = driver->telemetry.VBAT;
+	databuf[6] = driver->telemetry.FAULT;
+	databuf[7] = driver->telemetry.STATUS;
+
+	size_t encodedSize = encodeCOBS(databuf, 8, encodedbuf, 10, true);
+	ML_UARTWrite(encodedbuf, encodedSize);
+
+	return ML_OK;
+}
+
+/**************************************************************
+ ******************** GENERIC FUNCTIONS ***********************
+ **************************************************************/
+size_t ML_ProcessRx(ML_ProcessRX *rx, uint8_t byte) {
+    if (byte == 0x00) {
+        // First delimiter
+        if (!rx->receiving) {
+            rx->receiving = true;
+            rx->index = 0;
+		    rx->overflow = false;
+            return 0;
+        }
+
+        // Second delimiter: decode packet
+        size_t len = 0;
+
+        if (!rx->overflow && rx->index > 0) {
+        	len = decodeCOBS_inplace(rx->buffer, rx->index);
+        	rx->index = 0;
+			rx->overflow = false;
+			return len;
+        }
+
+
+    }
+
+    // Ignore bytes before first delimiter
+    if (!rx->receiving || rx->overflow)
+        return 0;
+
+    if (rx->index < sizeof(rx->buffer))
+        rx->buffer[rx->index++] = byte;
+    else
+        rx->overflow = true;
+
+    return 0;
+}
+
