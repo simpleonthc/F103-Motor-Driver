@@ -60,10 +60,10 @@ void Error_Handler(void);
 /* Private defines -----------------------------------------------------------*/
 #define HB_Pin GPIO_PIN_13
 #define HB_GPIO_Port GPIOC
-#define ENC12_Pin GPIO_PIN_0
-#define ENC12_GPIO_Port GPIOA
-#define ENC11_Pin GPIO_PIN_1
+#define ENC11_Pin GPIO_PIN_0
 #define ENC11_GPIO_Port GPIOA
+#define ENC12_Pin GPIO_PIN_1
+#define ENC12_GPIO_Port GPIOA
 #define ENC21_Pin GPIO_PIN_6
 #define ENC21_GPIO_Port GPIOA
 #define ENC22_Pin GPIO_PIN_7

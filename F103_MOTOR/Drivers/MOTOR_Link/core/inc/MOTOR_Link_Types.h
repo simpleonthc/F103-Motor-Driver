@@ -22,8 +22,21 @@ typedef enum {
 	ML_INVALID_PARAM = 0x02,
 	ML_FAULT         = 0x03,
 	ML_TX_BUSY       = 0x04,
-	ML_TX_ERROR       = 0x05
+	ML_TX_ERROR      = 0x05
 } ML_Status;
+
+typedef enum {
+    ML_DISCONNECTED = 0,
+    ML_CONNECTING,
+    ML_CONNECTED
+} ML_ConnectionState;
+
+typedef struct {
+    ML_ConnectionState state;
+    uint32_t last_rx_tick;
+    uint32_t last_init_tick;
+    bool ready_pending;
+} ML_Connection;
 
 typedef enum {
 	ML_MODE_DISABLE = 0x00,
@@ -38,7 +51,10 @@ typedef enum {
 	ML_SET_LIMIT        = 0x03,
 	ML_DRIVE_START      = 0x04,
 	ML_DRIVE_STOP       = 0x05,
-	ML_ID_TELEMETRY     = 0x80
+	ML_ID_TELEMETRY     = 0x80,
+	ML_SET_MOTION       = 0x07,
+	ML_INIT             = 0x08,
+	ML_READY            = 0x09
 } ML_CommandID;
 
 typedef struct {
@@ -59,6 +75,8 @@ typedef struct {
 	uint8_t VBAT;
 	uint8_t FAULT;
 	uint8_t STATUS;
+
+	int32_t DISTANCE;
 }ML_Telemetry;
 
 typedef struct {
@@ -76,11 +94,14 @@ typedef struct {
 typedef struct{
 	ML_Command command;
 	ML_Telemetry telemetry;
+
+	ML_Connection connection;
 }ML_Main;
 
 typedef struct{
 	ML_Command setPoints;
 	ML_Telemetry telemetry;
+	ML_Connection connection;
 }ML_Driver;
 
 typedef struct {

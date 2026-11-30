@@ -13,6 +13,7 @@
 #include <stdbool.h>
 #include <stm32f1xx_hal.h>
 #include "MOTOR_Link_Types.h"
+#include "MOTOR_Link.h"
 #include <string.h>
 
 #define ML_TX_BUFFER_SIZE 16

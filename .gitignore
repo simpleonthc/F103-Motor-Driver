@@ -1,2 +1,4 @@
 /.settings/
 /Debug/
+/dataLogger.py
+/motor_log.csv
