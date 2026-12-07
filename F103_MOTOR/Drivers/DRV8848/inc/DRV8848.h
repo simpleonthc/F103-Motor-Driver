@@ -12,7 +12,7 @@
 #include <stdint.h>
 #include "stm32f1xx_hal.h"
 
-#define dutyCycle_cutoff 0.05f
+#define dutyCycle_cutoff 0.15f
 
 typedef enum {
 	DRV8848_FWD = 0x00,

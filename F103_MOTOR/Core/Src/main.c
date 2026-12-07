@@ -131,13 +131,13 @@ EncoderState ENC_right = {.TIM_CH = &htim3,
 // PID VARIABLES
 PID_Controller PID_left = {
 		.LPF = true,       // Low pass filter
-		.alpha = 0.85,
+		.alpha = 0.8,
 
 		.PF = false,        // Pre-filter
 		.alphaf = 0.98,
 		.betaf = 0.05,
 
-		.Kp = 0.0098,        // Gains
+		.Kp = 0.01,        // Gains
 		.Ki = 0.0638,
 		.Kd = 0.0,
 		.dt = velocity_dt/1000.0f,
@@ -153,7 +153,7 @@ PID_Controller PID_left = {
 };
 PID_Controller PID_right = {
 		.LPF = true,       // Low pass filter
-		.alpha = 0.85,
+		.alpha = 0.8,
 
 		.PF = false,        // Pre-filter
 		.alphaf = 0.98,
@@ -395,7 +395,7 @@ int main(void)
 			  	  	  getDistance(&ENC_left, &ENC_right);
 	  // Non-critikal task
 	  ML_DriverInstance.telemetry.VBAT = getVBAT();
-	  ML_DriversendTelemetry(&ML_DriverInstance);
+//	  ML_DriversendTelemetry(&ML_DriverInstance);
 //	  HAL_Delay(10);
     /* USER CODE END WHILE */
 
