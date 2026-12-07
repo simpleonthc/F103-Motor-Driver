@@ -380,8 +380,8 @@ int main(void)
 		  MTR_left_status = DRV8848_FAULT;
 	  }
 	  if (DRV8848_IsFaultActive(&MTR_right) == DRV8848_FAULT) {
-	  		  MTR_right_status = DRV8848_FAULT;
-	  	  }
+		  MTR_right_status = DRV8848_FAULT;
+	  }
 
 //	  if (ML_DriverInstance.connection.state == ML_CONNECTED) {
 //		  DRV8848_Enable(&MTR_left);
