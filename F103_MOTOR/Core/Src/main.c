@@ -137,7 +137,7 @@ PID_Controller PID_left = {
 		.alphaf = 0.98,
 		.betaf = 0.05,
 
-		.Kp = 0.01,        // Gains
+		.Kp = 0.015,        // Gains
 		.Ki = 0.0638,
 		.Kd = 0.0,
 		.dt = velocity_dt/1000.0f,
@@ -525,28 +525,14 @@ void HAL_TIM_PeriodElapsedCallback (TIM_HandleTypeDef *TIM) {
 					 ML_DriverInstance.setPoints.ML_Left_Acceleration,
 					 velocity_dt);
 		velocityRamp(&velocity_tempSet_right, &MTR_right,
-							 ML_DriverInstance.setPoints.ML_Right_Velocity,
-							 ML_DriverInstance.setPoints.ML_Right_Acceleration,
-							 velocity_dt);
+					 ML_DriverInstance.setPoints.ML_Right_Velocity,
+					 ML_DriverInstance.setPoints.ML_Right_Acceleration,
+					 velocity_dt);
 
 		controller_PID(&PID_left, velocity_tempSet_left,
 							ML_DriverInstance.telemetry.ML_Left_Velocity);
 		controller_PID(&PID_right, velocity_tempSet_right,
 							ML_DriverInstance.telemetry.ML_Right_Velocity);
-
-		if (PID_left.output > 1.0f) {
-			PID_left.output = 1.0;
-		}
-		else if (PID_left.output < -1.0f) {
-			PID_left.output = -1.0;
-		}
-
-		if (PID_right.output > 1.0f) {
-			PID_right.output = 1.0;
-		}
-		else if (PID_right.output < -1.0f) {
-			PID_right.output = -1.0;
-		}
 
 		if (PID_left.output > 0) {
 			DRV8848_setDrive(&MTR_left, PID_left.output, DRV8848_FWD);
